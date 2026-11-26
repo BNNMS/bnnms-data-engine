@@ -106,6 +106,50 @@ class TeacherTest(unittest.TestCase):
         with self.assertRaisesRegex(BackendError, "batch_token_limit"):
             teacher.generate(request)
 
+    def test_native_chat_formats_once_and_checks_formatted_token_limits(self) -> None:
+        teacher = Teacher()
+        teacher.settings = {
+            "prompt_format": "native_chat",
+            "enable_thinking": False,
+            "host_budget_bytes": 0,
+            "max_input_tokens": 3,
+            "max_padded_tokens": 20,
+        }
+        teacher.model = SimpleNamespace(
+            config=SimpleNamespace(
+                get_text_config=lambda: SimpleNamespace(max_position_embeddings=16)
+            )
+        )
+        teacher.batch_hint = 1
+        teacher.tokenizer = SimpleNamespace(
+            get_chat_template=lambda: "fixture template",
+            apply_chat_template=lambda messages, *, add_generation_prompt, tokenize, enable_thinking: (
+                "1 " + messages[0]["content"] + (" 2" if enable_thinking else " 3")
+                if add_generation_prompt and not tokenize
+                else ""
+            ),
+            encode=lambda prompt, *, add_special_tokens: (
+                ([0] if add_special_tokens else []) + list(map(int, prompt.split()))
+            ),
+        )
+        self.assertEqual(len(teacher.chat_template_digest()), 64)
+        teacher.generate_group = lambda encoded, *_: [len(ids) for ids in encoded]
+        request = {"prompts": ["7"], "max_new_tokens": 2, "temperature": 0, "top_p": 1}
+        self.assertEqual(teacher.encode_generation_prompt("7"), [1, 7, 3])
+        self.assertEqual(teacher.generate(request)["outputs"], [3])
+        teacher.settings["max_input_tokens"] = 2
+        with self.assertRaisesRegex(BackendError, "input_token_limit"):
+            teacher.generate(request)
+        teacher.tokenizer.apply_chat_template = lambda *args, **kwargs: "1"
+        with self.assertRaisesRegex(BackendError, "thinking_control_unsupported"):
+            teacher.chat_template_digest()
+        teacher.tokenizer.get_chat_template = lambda: None
+        with self.assertRaisesRegex(BackendError, "chat_template_unavailable"):
+            teacher.chat_template_digest()
+        teacher.settings = {}
+        self.assertIsNone(teacher.chat_template_digest())
+        self.assertEqual(teacher.encode_generation_prompt("7"), [0, 7])
+
     def test_host_budget_refuses_load_before_runtime_initialization(self) -> None:
         teacher = Teacher()
 

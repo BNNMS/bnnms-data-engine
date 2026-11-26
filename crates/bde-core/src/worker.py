@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -269,6 +270,7 @@ class Teacher:
             "revision": options.get("revision"),
         }
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(source, **kwargs)
+        template_digest = self.chat_template_digest()
         self.tokenizer.padding_side = "left"
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -292,6 +294,7 @@ class Teacher:
             "torch_version": str(torch.__version__),
             "hip_version": torch.version.hip,
             "model_type": self.model.config.model_type,
+            "chat_template_sha256": template_digest,
             "rocm_scope": self.rocm_scope,
             "blas_backend": self.blas_backend,
             "revision": getattr(self.model.config, "_commit_hash", None)
@@ -314,6 +317,56 @@ class Teacher:
         result = self.memory()
         self.accelerator = self.device = None
         return result
+
+    def chat_template_digest(self):
+        mode = self.settings.get("prompt_format", "raw")
+        thinking = self.settings.get("enable_thinking")
+        if mode == "raw" and thinking is None:
+            return None
+        if mode != "native_chat" or (
+            thinking is not None and type(thinking) is not bool
+        ):
+            raise BackendError("invalid_prompt_format")
+        try:
+            template = self.tokenizer.get_chat_template()
+            if not isinstance(template, str) or not template.strip():
+                raise ValueError("missing template")
+            self.chat_prompt("BDE template capability check")
+        except Exception as error:
+            raise BackendError("chat_template_unavailable") from error
+        if thinking is not None:
+            try:
+                renders = [
+                    self.chat_prompt(
+                        "BDE template capability check", {"enable_thinking": flag}
+                    )
+                    for flag in (True, False)
+                ]
+            except Exception as error:
+                raise BackendError("thinking_control_unsupported") from error
+            if renders[0] == renders[1]:
+                raise BackendError("thinking_control_unsupported")
+        return hashlib.sha256(template.encode("utf-8")).hexdigest()
+
+    def chat_prompt(self, prompt, template_options=None):
+        if template_options is None:
+            thinking = self.settings.get("enable_thinking")
+            template_options = {} if thinking is None else {"enable_thinking": thinking}
+        return self.tokenizer.apply_chat_template(
+            [{"role": "user", "content": prompt}],
+            add_generation_prompt=True,
+            tokenize=False,
+            **template_options,
+        )
+
+    def encode_generation_prompt(self, prompt):
+        native_chat = self.settings.get("prompt_format") == "native_chat"
+        if native_chat:
+            try:
+                prompt = self.chat_prompt(prompt)
+            except Exception as error:
+                raise BackendError("chat_template_render_failed") from error
+        return self.tokenizer.encode(prompt, add_special_tokens=not native_chat)
 
     def generate_group(self, encoded, max_new, options):
         torch = self.torch
@@ -385,9 +438,7 @@ class Teacher:
         start = time.perf_counter()
         if self.accelerator:
             self.accelerator.reset_peak_memory_stats(self.device)
-        encoded = [
-            self.tokenizer.encode(prompt, add_special_tokens=True) for prompt in inputs
-        ]
+        encoded = [self.encode_generation_prompt(prompt) for prompt in inputs]
         model_config = self.model.config.get_text_config()
         context = getattr(model_config, "max_position_embeddings", None)
         if any(

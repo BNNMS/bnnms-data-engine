@@ -182,16 +182,18 @@ impl Policy {
         if raw.len() > MAX_OUTPUT_BYTES {
             return Err("output_size_limit");
         }
-        let object: UniqueObject = serde_json::from_str(raw).map_err(|_| "invalid_json")?;
-        if object.0.len() != self.fields.len()
+        let value: Value = serde_json::from_str(raw).map_err(|_| "invalid_json")?;
+        let object = value.as_object().ok_or("invalid_json")?;
+        serde_json::from_str::<UniqueObject>(raw).map_err(|_| "invalid_json")?;
+        if object.len() != self.fields.len()
             || self
                 .fields
                 .iter()
-                .any(|(name, ty)| !object.0.get(name).is_some_and(|value| ty.matches(value)))
+                .any(|(name, ty)| !object.get(name).is_some_and(|value| ty.matches(value)))
         {
             return Err("schema_mismatch");
         }
-        Ok(Value::Object(object.0))
+        Ok(value)
     }
 }
 
@@ -208,7 +210,7 @@ impl FieldType {
     }
 }
 
-struct UniqueObject(serde_json::Map<String, Value>);
+struct UniqueObject;
 
 impl<'de> Deserialize<'de> for UniqueObject {
     fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -219,17 +221,35 @@ impl<'de> Deserialize<'de> for UniqueObject {
                 f.write_str("a JSON object with unique fields")
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut values = serde_json::Map::new();
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    if values.insert(key, value).is_some() {
+                let mut keys = std::collections::HashSet::new();
+                while let Some((key, raw)) =
+                    map.next_entry::<String, &serde_json::value::RawValue>()?
+                {
+                    validate_nested_keys(raw).map_err(de::Error::custom)?;
+                    if !keys.insert(key) {
                         return Err(de::Error::custom("duplicate object field"));
                     }
                 }
-                Ok(UniqueObject(values))
+                Ok(UniqueObject)
             }
         }
         deserializer.deserialize_map(ObjectVisitor)
     }
+}
+
+fn validate_nested_keys(raw: &serde_json::value::RawValue) -> Result<(), serde_json::Error> {
+    match raw.get().as_bytes().first() {
+        Some(b'{') => {
+            serde_json::from_str::<UniqueObject>(raw.get())?;
+        }
+        Some(b'[') => {
+            for child in serde_json::from_str::<Vec<&serde_json::value::RawValue>>(raw.get())? {
+                validate_nested_keys(child)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -320,6 +340,7 @@ pub struct Record {
 /// Batch replies are ordered and keyed. A request-level failure leaves the batch uncommitted.
 pub trait Generator {
     fn identity(&self) -> &GeneratorIdentity;
+    fn malformed_output(&mut self, _request_id: &str, _code: &str, _raw: &str) {}
     fn generate(
         &mut self,
         parameters: &Parameters,

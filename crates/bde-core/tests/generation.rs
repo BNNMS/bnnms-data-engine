@@ -372,3 +372,86 @@ fn output_schema_is_strict_and_bounded() {
         "output_size_limit"
     );
 }
+
+#[test]
+fn structured_output_rejects_extraneous_text_duplicate_keys_and_wrong_types() {
+    let policy = plan();
+    assert!(
+        policy
+            .parse_output(r#"{"text":"fixture","rank":1}"#)
+            .is_ok()
+    );
+    for raw in [
+        r#"{"text":"fixture"} extra"#,
+        r#"{"text":"first","text":"second"}"#,
+        r#"{"text":[{"key":1,"key":2}]}"#,
+        r#"{"text":"#,
+    ] {
+        assert_eq!(policy.parse_output(raw), Err("invalid_json"));
+    }
+    assert_eq!(
+        policy.parse_output(r#"{"text":42}"#),
+        Err("schema_mismatch")
+    );
+}
+
+#[test]
+fn formatting_provenance_distinguishes_completed_jobs() {
+    let root = support::private_tempdir().unwrap();
+    let mut store = GenerationStore::open(root.path()).unwrap();
+    let policy = plan();
+    let mut generator = Mock::new();
+    let raw = store
+        .run(&policy, &mut generator, |_| ControlFlow::Continue(()))
+        .unwrap();
+    generator.identity.configuration["options"] =
+        json!({"prompt_format":"native_chat","enable_thinking":false});
+    generator.identity.configuration["chat_template_sha256"] = json!("fixture digest");
+    let chat = store
+        .run(&policy, &mut generator, |_| ControlFlow::Continue(()))
+        .unwrap();
+    generator.identity.configuration["options"]["enable_thinking"] = json!(true);
+    let thinking = store
+        .run(&policy, &mut generator, |_| ControlFlow::Continue(()))
+        .unwrap();
+    assert_ne!(raw.id, chat.id);
+    assert_ne!(thinking.id, chat.id);
+    assert!(store.inspect(&raw.id).unwrap().complete);
+}
+
+#[test]
+fn native_chat_identity_resumes_after_checkpoint() {
+    let root = support::private_tempdir().unwrap();
+    let policy = plan();
+    let mut generator = Mock::new();
+    generator.identity.configuration = json!({
+        "options": {"prompt_format":"native_chat","enable_thinking":false},
+        "chat_template_sha256":"fixture digest",
+    });
+    let mut store = GenerationStore::open(root.path()).unwrap();
+    let paused = store
+        .run(&policy, &mut generator, |job| {
+            if job.shards == 1 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+    assert!(!paused.complete);
+    let first = store.shard(&paused.id, 0).unwrap().unwrap().path;
+    let original = fs::read(&first).unwrap();
+    drop(store);
+
+    let mut resumed = Mock::new();
+    resumed.identity = generator.identity;
+    let mut store = GenerationStore::open(root.path()).unwrap();
+    let done = store
+        .run(&policy, &mut resumed, |_| ControlFlow::Continue(()))
+        .unwrap();
+    assert_eq!(done.id, paused.id);
+    assert!(done.complete);
+    assert_eq!(resumed.calls.len(), 3);
+    assert!(resumed.calls[0].ends_with(":2"));
+    assert_eq!(fs::read(first).unwrap(), original);
+}

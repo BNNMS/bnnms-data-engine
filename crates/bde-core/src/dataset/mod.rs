@@ -485,7 +485,16 @@ fn validate_spec(spec: &mut ImportSpec) -> Result<(), Error> {
     Ok(())
 }
 
-fn lock_remote(root: &Path) -> Result<File, Error> {
+struct RemoteLock(File);
+
+impl Drop for RemoteLock {
+    fn drop(&mut self) {
+        // An overlapping fork may briefly retain the descriptor before exec closes it.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_remote(root: &Path) -> Result<RemoteLock, Error> {
     let lock = private_file_options()
         .write(true)
         .read(true)
@@ -493,7 +502,7 @@ fn lock_remote(root: &Path) -> Result<File, Error> {
         .truncate(false)
         .open(root.join(".remote.lock"))?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(RemoteLock(lock)),
         Err(fs::TryLockError::WouldBlock) => Err(Error::RemoteBusy),
         Err(fs::TryLockError::Error(error)) => Err(error.into()),
     }
@@ -657,4 +666,23 @@ pub(crate) fn require_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_lock_releases_with_a_duplicate_descriptor_still_open() {
+        let root = tempfile::tempdir().unwrap();
+        let first = lock_remote(root.path()).unwrap();
+        // A fork before exec retains the same open file description, like this duplicate.
+        let inherited = first.0.try_clone().unwrap();
+        assert!(matches!(lock_remote(root.path()), Err(Error::RemoteBusy)));
+        drop(first);
+        let second = lock_remote(root.path()).unwrap();
+        drop(inherited);
+        assert!(matches!(lock_remote(root.path()), Err(Error::RemoteBusy)));
+        drop(second);
+    }
 }

@@ -18,6 +18,10 @@ pub struct ModelOptions {
     pub device: String,
     pub precision: Precision,
     pub attention: Option<String>,
+    #[serde(skip_serializing_if = "PromptFormat::is_raw")]
+    pub prompt_format: PromptFormat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
     pub cpu_threads: u32,
     pub max_batch: u32,
     pub max_input_tokens: u32,
@@ -40,6 +44,8 @@ impl ModelOptions {
             device: "auto".into(),
             precision: Precision::Auto,
             attention: None,
+            prompt_format: PromptFormat::Raw,
+            enable_thinking: None,
             cpu_threads: 1,
             max_batch: 8,
             max_input_tokens: 2048,
@@ -47,6 +53,20 @@ impl ModelOptions {
             host_budget_bytes: 0,
             gpu_budget_bytes: 0,
         }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptFormat {
+    #[default]
+    Raw,
+    NativeChat,
+}
+
+impl PromptFormat {
+    fn is_raw(&self) -> bool {
+        *self == Self::Raw
     }
 }
 
@@ -102,6 +122,8 @@ pub struct LoadedModel {
     pub torch_version: String,
     pub hip_version: Option<String>,
     pub model_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_template_sha256: Option<String>,
     pub revision: Option<String>,
     pub load_seconds: f64,
     pub memory: Memory,
@@ -217,5 +239,25 @@ impl Transformers {
             labels: &'a [String],
         }
         self.call("infer_label_logits", &Request { prompts, labels })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_options_preserve_legacy_serialization_and_chat_settings_are_explicit() {
+        let mut options = ModelOptions::new("fixture".into());
+        let raw = serde_json::to_value(&options).unwrap();
+        assert!(raw.get("prompt_format").is_none());
+        assert!(raw.get("enable_thinking").is_none());
+        options.prompt_format = PromptFormat::NativeChat;
+        let native = serde_json::to_value(&options).unwrap();
+        assert_eq!(native["prompt_format"], "native_chat");
+        options.enable_thinking = Some(false);
+        let disabled = serde_json::to_value(&options).unwrap();
+        assert_eq!(disabled["enable_thinking"], false);
+        assert_ne!(native, disabled);
     }
 }

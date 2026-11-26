@@ -12,7 +12,7 @@ bde --version
 bde --help
 ```
 
-The installed CLI should report `bde 0.1.0`. Python is required for `doctor`'s worker checks and for model-backed scoring and generation. The other pipeline stages can run with the Rust binary alone.
+The installed CLI should report `bde 0.1.1`. Python is required for `doctor`'s worker checks and for model-backed scoring and generation. The other pipeline stages can run with the Rust binary alone.
 
 ## Quickstart
 
@@ -239,6 +239,19 @@ bde inspect --generation-id GENERATION_ID --records
 
 Use the same teacher TOML fields documented for quality evaluation. The model must be available locally, and the revision must identify an immutable snapshot. Repeat the same generation command to resume, or change the `run` key to create a distinct job. A completed job reuses its existing results.
 
+For an instruction-tuned checkpoint, add these fields to the model options for `generate`:
+
+```toml
+prompt_format = "native_chat"
+enable_thinking = false
+```
+
+Native chat sends the structured task as a single user message and lets the checkpoint tokenizer add its assistant-generation prompt. The worker checks input, context, and padded batch limits on the formatted token IDs. Omit `enable_thinking` to use the template's default, or set it to `true` or `false` if the template renders the capability probe differently for those values. A missing template or unsupported thinking control fails explicitly. Templates that require other message roles or additional arguments may be incompatible.
+
+The default `prompt_format = "raw"` preserves the existing completion format and job IDs. Native chat records its format, optional thinking setting, and template SHA-256 in the generator provenance, so switching them creates a different job. Use an immutable checkpoint revision. Keep these formatting settings out of the model options for `score`, which uses raw prompts for single-token scoring.
+
+Responses must contain exactly one JSON object with the configured field names and types. Markdown fences, trailing prose, duplicate keys including nested keys, and schema mismatches fail validation. Native formatting improves the prompt boundary, and schema compliance still depends on the model and token budget. With `BDE_GENERATION_DIAGNOSTICS=1`, the CLI emits JSON-escaped previews of at most four malformed responses, up to 512 UTF-8 bytes each, on stderr. Previews can contain sensitive text. The default emits no previews, and the store records only the error code and available token counts.
+
 Example independent plan:
 
 ```toml
@@ -262,6 +275,18 @@ id = "fictional_field_note"
 instruction = "Write a short fictional field note and list two descriptive tags."
 count = 10
 ```
+
+See the [native chat smoke test](docs/native-chat-smoke.md) for the exact ROCm configuration and commands. See the [changelog](CHANGELOG.md) for release changes.
+
+For the ROCm structured-generation smoke test, set the task count and batch size to four. With the pinned Qwen3.5-4B BF16 checkpoint on the isolated RX 9070 XT and hipBLASLt, a controlled worker comparison used seed 42, temperature 0.7, top-p 0.95, and 128 maximum new tokens. Times are single-batch wall times after model load.
+
+| Prompt format | Input tokens per item | Valid records | Batch time |
+| --- | ---: | ---: | ---: |
+| Raw completion | 40 | 0/4 | 6.13 s |
+| Native chat, template default | 50 | 0/4 | 4.97 s |
+| Native chat, thinking disabled | 52 | 4/4 | 2.03 s |
+
+The successful batch emitted 38–51 tokens per item. Both failing configurations hit the 128-token cap on all four items in this comparison. The shorter responses explain much of the timing difference. The unseeded CLI produced 3/4 valid records on each of two sampled runs and 4/4 when run with `temperature = 0.0`. These measurements cover the fictional field-note fixture. Use greedy decoding when repeatability matters, and inspect errors even when native formatting is enabled.
 
 For grounded generation, replace the entire source section with:
 
@@ -395,7 +420,7 @@ For measurements of ingestion, cleaning, scoring, generation, and corpus composi
 
 ## Roadmap
 
-Version 0.1.0 provides the CLI and reusable Rust interfaces. A graphical interface and additional inference backends are future work. The [BMTE handoff](docs/bmte-integration.md) describes the adapter still needed for direct integration.
+Version 0.1.1 provides the CLI and reusable Rust interfaces. A graphical interface and additional inference backends are future work. The [BMTE handoff](docs/bmte-integration.md) describes the adapter still needed for direct integration.
 
 ### Release follow-ups
 

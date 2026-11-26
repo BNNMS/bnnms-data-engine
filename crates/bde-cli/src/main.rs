@@ -393,6 +393,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         )?;
         let mut store = GenerationStore::open(&config.data_dir)?;
         let mut generator = TeacherGenerator::load(config.worker, model)?;
+        if std::env::var_os("BDE_GENERATION_DIAGNOSTICS").is_some_and(|value| value == "1") {
+            generator.enable_output_diagnostics();
+        }
         let result = store.run(&policy, &mut generator, |job| {
             let _ = writeln!(io::stderr().lock(), "{}", json!({
                 "level": "info", "event": "generation_checkpoint", "id": job.id, "produced": job.produced,

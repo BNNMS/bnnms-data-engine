@@ -13,6 +13,7 @@ use std::path::Path;
 pub struct TeacherGenerator {
     backend: Transformers,
     identity: GeneratorIdentity,
+    diagnostic_samples_left: u8,
 }
 
 impl TeacherGenerator {
@@ -38,7 +39,12 @@ impl TeacherGenerator {
             ));
         }
         let mut identity = GeneratorIdentity {
-            implementation: "transformers_json_completion_v1".into(),
+            implementation: if model.chat_template_sha256.is_some() {
+                "transformers_json_native_chat_v1"
+            } else {
+                "transformers_json_completion_v1"
+            }
+            .into(),
             model: options.model.clone(),
             revision: revision.clone(),
             configuration: serde_json::json!({
@@ -47,11 +53,23 @@ impl TeacherGenerator {
                 "torch": model.torch_version, "hip": model.hip_version,
             }),
         };
+        if let Some(digest) = model.chat_template_sha256 {
+            identity.configuration["chat_template_sha256"] = serde_json::json!(digest);
+        }
         if let Some(scope) = model.rocm_scope {
             identity.configuration["rocm_scope"] = serde_json::json!(scope);
             identity.configuration["blas_backend"] = serde_json::json!(model.blas_backend);
         }
-        Ok(Self { backend, identity })
+        Ok(Self {
+            backend,
+            identity,
+            diagnostic_samples_left: 0,
+        })
+    }
+
+    /// Opt in to at most four JSON-escaped malformed response previews on stderr.
+    pub fn enable_output_diagnostics(&mut self) {
+        self.diagnostic_samples_left = 4;
     }
 
     pub fn finish(&mut self) -> Result<(), Error> {
@@ -122,6 +140,20 @@ impl TeacherGenerator {
 impl Generator for TeacherGenerator {
     fn identity(&self) -> &GeneratorIdentity {
         &self.identity
+    }
+
+    fn malformed_output(&mut self, request_id: &str, code: &str, raw: &str) {
+        if self.diagnostic_samples_left == 0 {
+            return;
+        }
+        self.diagnostic_samples_left -= 1;
+        let end = raw.floor_char_boundary(raw.len().min(512));
+        let diagnostic = serde_json::json!({
+            "event": "generation_malformed_response", "request_id": request_id,
+            "code": code, "response_preview": &raw[..end], "truncated": end < raw.len(),
+        });
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "{diagnostic}");
     }
 
     fn generate(

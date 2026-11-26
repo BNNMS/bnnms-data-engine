@@ -19,6 +19,13 @@ impl TeacherEvaluator {
         super::read_toml(path)
     }
     pub fn load(worker: WorkerConfig, options: ModelOptions) -> Result<Self, Error> {
+        if options.prompt_format != crate::inference::PromptFormat::Raw
+            || options.enable_thinking.is_some()
+        {
+            return Err(Error::Invalid(
+                "prompt formatting options apply to generation only",
+            ));
+        }
         let revision = options
             .revision
             .as_ref()

@@ -393,7 +393,13 @@ impl GenerationStore {
             .zip(replies)
             .enumerate()
             .map(|(index, (request, reply))| {
-                let record = record(&job.spec.policy, request, reply, first + index as u64)?;
+                let record = record(
+                    &job.spec.policy,
+                    request,
+                    reply,
+                    first + index as u64,
+                    generator,
+                )?;
                 match record.outcome {
                     Outcome::Output(_) => produced += 1,
                     Outcome::Error(_) => errors += 1,
@@ -479,11 +485,20 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn record(policy: &Policy, request: Request, reply: Reply, ordinal: u64) -> Result<Record, Error> {
+fn record(
+    policy: &Policy,
+    request: Request,
+    reply: Reply,
+    ordinal: u64,
+    generator: &mut impl Generator,
+) -> Result<Record, Error> {
     let (outcome, usage) = match reply.outcome {
         ReplyOutcome::Output { json, usage } => match policy.parse_output(&json) {
             Ok(value) => (Outcome::Output(value), usage),
-            Err(code) => (Outcome::Error(code.into()), usage),
+            Err(code) => {
+                generator.malformed_output(&request.id, code, &json);
+                (Outcome::Error(code.into()), usage)
+            }
         },
         ReplyOutcome::Error(code) => (
             Outcome::Error(if super::key(&code) {
