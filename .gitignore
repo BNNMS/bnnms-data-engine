@@ -1,0 +1,15 @@
+/target/
+/bde.toml
+/.bde/
+__pycache__/
+.venv/
+
+# Local credentials, model weights, stores, and generated corpora
+.env
+.env.*
+*.safetensors
+*.gguf
+*.parquet
+*.jsonl
+*.sqlite3
+*.sqlite3-*

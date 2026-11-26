@@ -1,0 +1,28 @@
+[package]
+name = "bde-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Core library for local-first language model dataset preparation"
+readme = "../../README.md"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = "0.8"
+sysinfo = { version = "0.39", default-features = false, features = ["system", "disk"] }
+
+tempfile = "3"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
+parquet = { version = "60.1", default-features = false, features = ["arrow", "zstd"] }
+arrow-array = "60.1"
+arrow-schema = "60.1"
+sha2 = "0.10"
+ureq = "3.5"
+url = "2.5"
+rayon = "1.12"
+unicode-normalization = "0.1"
+unicode-segmentation = "1.13"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }

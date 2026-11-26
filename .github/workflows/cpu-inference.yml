@@ -1,0 +1,30 @@
+name: Locked CPU inference
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Install hash-locked CPU wheels
+        run: |
+          pipx install uv==0.13.4
+          uv venv --python /usr/bin/python3.12 target/cpu
+          uv pip sync --python target/cpu/bin/python --torch-backend cpu --only-binary :all: --require-hashes requirements-cpu.txt
+      - name: Generate a local fixture and exercise the worker
+        env:
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          export BDE_TEST_TEACHER_PYTHON="$PWD/target/cpu/bin/python"
+          export BDE_TEST_TEACHER_MODEL="$PWD/target/teacher-tiny"
+          "$BDE_TEST_TEACHER_PYTHON" benchmarks/teacher_fixture.py "$BDE_TEST_TEACHER_MODEL"
+          "$BDE_TEST_TEACHER_PYTHON" -m unittest discover -s crates/bde-core/tests -p test_teacher.py
+          cargo +1.95.0 test --locked -p bde-core --test inference real_cpu_model_load_batch_and_reload -- --ignored

@@ -1,0 +1,16 @@
+[package]
+name = "bde"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local-first data preparation CLI for language model datasets"
+readme = "../../README.md"
+
+[dependencies]
+bde-core = { path = "../bde-core", version = "0.1.0" }
+serde_json.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
