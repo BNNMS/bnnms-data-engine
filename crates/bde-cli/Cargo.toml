@@ -8,7 +8,7 @@ description = "Local-first data preparation CLI for language model datasets"
 readme = "../../README.md"
 
 [dependencies]
-bde-core = { path = "../bde-core", version = "0.1.1" }
+bde-core = { path = "../bde-core", version = "0.1.2" }
 serde_json.workspace = true
 serde.workspace = true
 

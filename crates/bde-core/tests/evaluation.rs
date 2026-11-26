@@ -272,6 +272,118 @@ fn validates_resumes_and_filters_without_evaluator() {
 }
 
 #[test]
+fn native_prompt_identity_isolated_and_checkpoint_resumes_unchanged_records() {
+    let dir = support::private_tempdir().unwrap();
+    let (processor, processing_id) = fixture(dir.path());
+    let policy = policy();
+    let mut store = EvaluationStore::open(dir.path()).unwrap();
+
+    // Legacy raw configuration completes with the existing score-record shape.
+    let mut raw = Mock::new();
+    let raw_done = store
+        .run(&processor, &processing_id, &policy, 2, &mut raw, |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert!(raw_done.complete);
+    let raw_id = raw_done.id.clone();
+    let mut raw_scores = 0;
+    let mut raw_errors = 0;
+    store
+        .visit(&raw_id, None, |record| {
+            match record.outcome {
+                Outcome::Scores(scores) => {
+                    raw_scores += 1;
+                    for score in scores {
+                        let value = serde_json::to_value(score).unwrap();
+                        assert_eq!(value.as_object().unwrap().len(), 2);
+                        assert!(value.get("criterion").is_some());
+                        assert!(value.get("value").is_some());
+                    }
+                }
+                Outcome::Error(_) => raw_errors += 1,
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(raw_scores + raw_errors, 8);
+
+    let mut native = Mock::new();
+    native.identity.configuration = json!({
+        "options": {"prompt_format":"native_chat","enable_thinking":false},
+        "prompt_schema":"native-chat-json-chunk-v1",
+        "chat_template_sha256":"fixture-template-a"
+    });
+    let paused = store
+        .run(&processor, &processing_id, &policy, 2, &mut native, |job| {
+            if job.scored == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+    assert_eq!(paused.next_row, 2);
+    assert_ne!(paused.id, raw_id);
+    let persisted = store.inspect(&paused.id).unwrap();
+    assert_eq!(
+        persisted.spec.evaluator.configuration["options"]["prompt_format"],
+        "native_chat"
+    );
+    assert_eq!(
+        persisted.spec.evaluator.configuration["options"]["enable_thinking"],
+        false
+    );
+    assert_eq!(
+        persisted.spec.evaluator.configuration["chat_template_sha256"],
+        "fixture-template-a"
+    );
+
+    // A different template identity creates a separate job and cannot reuse this checkpoint.
+    let mut changed_template = Mock::new();
+    changed_template.identity.configuration = json!({
+        "options": {"prompt_format":"native_chat","enable_thinking":false},
+        "prompt_schema":"native-chat-json-chunk-v1",
+        "chat_template_sha256":"fixture-template-b"
+    });
+    let other = store
+        .run(
+            &processor,
+            &processing_id,
+            &policy,
+            2,
+            &mut changed_template,
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+    assert!(other.complete);
+    assert_ne!(other.id, paused.id);
+    assert_eq!(store.inspect(&paused.id).unwrap().next_row, 2);
+    assert!(store.inspect(&raw_id).unwrap().complete);
+
+    drop(store);
+    let mut resumed = Mock::new();
+    resumed.identity = native.identity;
+    let mut store = EvaluationStore::open(dir.path()).unwrap();
+    let done = store
+        .run(&processor, &processing_id, &policy, 2, &mut resumed, |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(done.id, paused.id);
+    assert!(done.complete);
+    assert_eq!(resumed.calls, 6);
+    let mut count = 0;
+    store
+        .visit(&done.id, None, |_| {
+            count += 1;
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(count, 8);
+}
+
+#[test]
 fn parser_rejects_unstructured_and_oversized_replies() {
     for bad in [
         &b"free-form text"[..],

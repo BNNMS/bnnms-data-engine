@@ -1,4 +1,5 @@
-use super::{Error, Policy};
+use super::{ByteBpe, Error, Policy};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 use unicode_normalization::UnicodeNormalization;
@@ -6,6 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub enum Tokenizer {
     Unicode,
+    ByteBpe(ByteBpe),
     Local(Box<tokenizers::Tokenizer>),
 }
 
@@ -21,6 +23,19 @@ impl Tokenizer {
         if bytes.len() > 32 * 1024 * 1024 {
             return Err(Error::Invalid("tokenizer JSON exceeds 32 MiB"));
         }
+        #[derive(Deserialize)]
+        struct Header {
+            kind: Option<String>,
+        }
+        let fingerprint = format!("sha256:{:x}", Sha256::digest(&bytes));
+        if serde_json::from_slice::<Header>(&bytes)
+            .is_ok_and(|header| header.kind.as_deref() == Some("bpe"))
+        {
+            return Ok((
+                Self::ByteBpe(ByteBpe::from_bytes(&bytes)?),
+                format!("m108-byte-bpe-v1:{fingerprint}"),
+            ));
+        }
         let mut tokenizer =
             tokenizers::Tokenizer::from_bytes(&bytes).map_err(|_| Error::Tokenizer)?;
         if let tokenizers::models::ModelWrapper::BPE(model) = tokenizer.get_model()
@@ -32,14 +47,14 @@ impl Tokenizer {
         tokenizer
             .with_truncation(None)
             .map_err(|_| Error::Tokenizer)?;
-        Ok((
-            Self::Local(Box::new(tokenizer)),
-            format!("sha256:{:x}", Sha256::digest(&bytes)),
-        ))
+        Ok((Self::Local(Box::new(tokenizer)), fingerprint))
     }
 
     fn offsets(&self, text: &str) -> Result<Vec<usize>, Error> {
         match self {
+            Self::ByteBpe(tokenizer) => {
+                Ok(tokenizer.tokens(text).map(|(_, start)| start).collect())
+            }
             Self::Unicode => Ok(text
                 .split_word_bound_indices()
                 .filter(|(_, word)| !word.trim().is_empty())
@@ -57,6 +72,7 @@ impl Tokenizer {
 
     fn count(&self, text: &str) -> Result<usize, Error> {
         match self {
+            Self::ByteBpe(tokenizer) => Ok(tokenizer.tokens(text).count()),
             Self::Unicode => Ok(text
                 .split_word_bounds()
                 .filter(|word| !word.trim().is_empty())

@@ -1,5 +1,7 @@
 //! Deterministic, resumable derivation of training chunks from a completed import.
+mod byte_bpe;
 mod text;
+pub use byte_bpe::ByteBpe;
 
 use crate::dataset::{self, Store};
 use arrow_array::{Array, RecordBatch, StringArray, UInt64Array, builder::StringBuilder};
@@ -400,6 +402,22 @@ fn output_schema(job: &Job) -> Arc<Schema> {
             ("bde.processing_id".into(), job.id.clone()),
             ("bde.import_id".into(), job.import_id.clone()),
             ("bde.tokenizer".into(), job.tokenizer.clone()),
+            (
+                "bde.tokenizer_format".into(),
+                job.tokenizer
+                    .split_once(":sha256:")
+                    .map_or_else(
+                        || {
+                            if job.tokenizer.starts_with("sha256:") {
+                                "huggingface-json"
+                            } else {
+                                "unicode-word-boundaries-v1"
+                            }
+                        },
+                        |(format, _)| format,
+                    )
+                    .into(),
+            ),
         ]),
     ))
 }

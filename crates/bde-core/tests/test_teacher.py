@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import runpy
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,64 @@ class Tokenizer:
     def encode(self, prompt: str, *, add_special_tokens: bool) -> list[int]:
         assert add_special_tokens
         return list(map(int, prompt.split()))
+
+
+class ScoringTokenizer:
+    all_special_ids = (999,)
+
+    def __init__(self, *, merge_native_label: bool = False):
+        self.calls = []
+        self.messages = []
+        self.merge_native_label = merge_native_label
+
+    def encode(self, prompt: str, *, add_special_tokens: bool) -> list[int]:
+        self.calls.append((prompt, add_special_tokens))
+        ids = [ord(character) for character in prompt]
+        if self.merge_native_label and prompt.startswith("<user>") and prompt.endswith("1"):
+            return ids[:-2] + [ids[-2] + ids[-1]]
+        return ids
+
+    def apply_chat_template(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        add_generation_prompt: bool,
+        tokenize: bool,
+        enable_thinking: bool | None = None,
+    ) -> str:
+        self.messages.append((messages, add_generation_prompt, tokenize, enable_thinking))
+        assert add_generation_prompt and not tokenize
+        return f"<user>{messages[0]['content']}<assistant>"
+
+
+def scoring_teacher(tokenizer: ScoringTokenizer, **settings: object):
+    teacher = Teacher()
+    teacher.settings = {
+        "prompt_format": "raw",
+        "max_input_tokens": 1000,
+        "max_padded_tokens": 4000,
+        "host_budget_bytes": 0,
+        **settings,
+    }
+
+    def model_forward(*, logits_to_keep: int | None = None):
+        return logits_to_keep
+
+    teacher.model = SimpleNamespace(
+        forward=model_forward,
+        config=SimpleNamespace(
+            get_text_config=lambda: SimpleNamespace(max_position_embeddings=2000)
+        ),
+    )
+    teacher.tokenizer = tokenizer
+    teacher.torch = SimpleNamespace(
+        OutOfMemoryError=FakeOutOfMemory, inference_mode=nullcontext
+    )
+    teacher.batch_hint = 8
+    teacher.host_guard = lambda _budget: None
+    teacher.memory = dict
+    teacher.forward_labels = lambda group: [[1.0, 2.0, 3.0] for _row in group]
+    return teacher
 
 
 class TeacherTest(unittest.TestCase):
@@ -149,6 +208,66 @@ class TeacherTest(unittest.TestCase):
         teacher.settings = {}
         self.assertIsNone(teacher.chat_template_digest())
         self.assertEqual(teacher.encode_generation_prompt("7"), [0, 7])
+
+    def test_label_scoring_preserves_raw_prompt_and_uses_native_user_turn(self) -> None:
+        prompt = "criterion prompt ending Score:"
+        labels = ["1", "2", "3"]
+        raw_tokenizer = ScoringTokenizer()
+        raw = scoring_teacher(raw_tokenizer)
+        raw_result = raw.label_logits({"prompts": [prompt], "labels": labels})
+        self.assertEqual(raw_result["outputs"], [{"logits": [1.0, 2.0, 3.0]}])
+        self.assertTrue(all(not special for _text, special in raw_tokenizer.calls))
+        self.assertTrue(all(text.startswith(prompt) for text, _special in raw_tokenizer.calls))
+        self.assertEqual(raw_tokenizer.messages, [])
+
+        chat_tokenizer = ScoringTokenizer()
+        chat = scoring_teacher(
+            chat_tokenizer, prompt_format="native_chat", enable_thinking=False
+        )
+        chat_result = chat.label_logits({"prompts": [prompt], "labels": labels})
+        self.assertEqual(chat_result["outputs"], [{"logits": [1.0, 2.0, 3.0]}])
+        self.assertEqual(len(chat_tokenizer.messages), 1)
+        messages, generation_prompt, tokenize, thinking = chat_tokenizer.messages[0]
+        self.assertEqual(messages, [{"role": "user", "content": prompt}])
+        self.assertTrue(generation_prompt)
+        self.assertFalse(tokenize)
+        self.assertFalse(thinking)
+        self.assertTrue(chat_tokenizer.calls[0][0].startswith("<user>" + prompt))
+        self.assertTrue(all(not special for _text, special in chat_tokenizer.calls))
+
+    def test_label_boundary_is_checked_after_native_template_rendering(self) -> None:
+        tokenizer = ScoringTokenizer(merge_native_label=True)
+        teacher = scoring_teacher(tokenizer, prompt_format="native_chat")
+        result = teacher.label_logits(
+            {"prompts": ["fixture prompt"], "labels": ["1", "2", "3"]}
+        )
+        self.assertEqual(result["outputs"], [{"error": "incompatible_labels"}])
+        self.assertEqual(tokenizer.messages[0][0][0]["role"], "user")
+
+    def test_native_scoring_token_limit_applies_after_template_rendering(self) -> None:
+        tokenizer = ScoringTokenizer()
+        teacher = scoring_teacher(
+            tokenizer, prompt_format="native_chat", max_input_tokens=8
+        )
+        result = teacher.label_logits(
+            {"prompts": ["short"], "labels": ["1", "2", "3"]}
+        )
+        self.assertEqual(result["outputs"], [{"error": "input_token_limit"}])
+        self.assertEqual(tokenizer.messages[0][0][0]["role"], "user")
+
+    def test_scoring_format_errors_are_explicit(self) -> None:
+        raw_with_thinking = scoring_teacher(
+            ScoringTokenizer(), enable_thinking=False
+        )
+        with self.assertRaisesRegex(BackendError, "invalid_prompt_format"):
+            raw_with_thinking.chat_template_digest()
+        chat = scoring_teacher(ScoringTokenizer(), prompt_format="other")
+        self.assertEqual(
+            chat.label_logits({"prompts": ["fixture"], "labels": ["1", "2"]})[
+                "outputs"
+            ],
+            [{"error": "invalid_prompt_format"}],
+        )
 
     def test_host_budget_refuses_load_before_runtime_initialization(self) -> None:
         teacher = Teacher()

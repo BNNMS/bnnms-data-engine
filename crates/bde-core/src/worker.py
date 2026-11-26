@@ -368,6 +368,17 @@ class Teacher:
                 raise BackendError("chat_template_render_failed") from error
         return self.tokenizer.encode(prompt, add_special_tokens=not native_chat)
 
+    def format_scoring_prompt(self, prompt):
+        mode = self.settings.get("prompt_format", "raw")
+        if mode == "raw":
+            return prompt
+        if mode != "native_chat":
+            raise BackendError("invalid_prompt_format")
+        try:
+            return self.chat_prompt(prompt)
+        except Exception as error:
+            raise BackendError("chat_template_render_failed") from error
+
     def generate_group(self, encoded, max_new, options):
         torch = self.torch
         items = self.tokenizer.pad(
@@ -521,6 +532,11 @@ class Teacher:
             self.model.config.get_text_config(), "max_position_embeddings", None
         )
         for index, prompt in enumerate(prompts):
+            try:
+                prompt = self.format_scoring_prompt(prompt)
+            except BackendError as error:
+                outputs[index] = {"error": str(error)}
+                continue
             ids = self.tokenizer.encode(prompt, add_special_tokens=False)
             if (
                 not ids

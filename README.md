@@ -12,7 +12,7 @@ bde --version
 bde --help
 ```
 
-The installed CLI should report `bde 0.1.1`. Python is required for `doctor`'s worker checks and for model-backed scoring and generation. The other pipeline stages can run with the Rust binary alone.
+The installed CLI should report `bde 0.1.2`. Python is required for `doctor`'s worker checks and for model-backed scoring and generation. The other pipeline stages can run with the Rust binary alone.
 
 ## Quickstart
 
@@ -107,7 +107,13 @@ bde clean --id IMPORT_ID --policy processing.toml --tokenizer tokenizer.json --j
 bde inspect --processing-id PROCESSING_ID --json
 ```
 
-Repeat the same `clean` command to resume. The job ID covers the completed import ID, policy, chunk schema version, and tokenizer fingerprint. Changing the execution thread count preserves the job ID and logical output. A custom tokenizer is read from a local Hugging Face tokenizer JSON. Its SHA-256 identifies the tokenizer used. Keep that file for resume. Padding, truncation, and injection of special tokens are disabled. Stochastic BPE dropout is rejected. The built-in Unicode word-boundary tokenizer offers an offline baseline. Select the target model's tokenizer when its token budget matters, and allow for model-specific prompt and special-token overhead during evaluation.
+Repeat the same `clean` command to resume. The job ID covers the completed import ID, policy, chunk schema version, and tokenizer fingerprint. Changing the execution thread count preserves the job ID and logical output. A custom tokenizer is read from a local Hugging Face or M108 byte-level BPE JSON file. Its SHA-256 identifies the exact artifact used. Keep that file for resume. Padding, truncation, and injection of special tokens are disabled. Stochastic BPE dropout is rejected. The built-in Unicode word-boundary tokenizer offers an offline baseline. Select the target model's tokenizer when its token budget matters, and allow for model-specific prompt and special-token overhead during evaluation.
+
+An M108 artifact contains exactly `"kind": "bpe"`, `"alphabet": ""`, and an ordered `"merges"` array of two-ID arrays. IDs 0, 1, and 2 are reserved for BOS, PAD, and UNK. IDs 3–258 represent bytes 0–255. Merge row `i` produces ID `259 + i` and must reference two earlier byte or merge IDs. Duplicate pairs, invalid references, and malformed rows are rejected.
+
+`bde_core::processing::ByteBpe` matches CPython's Unicode 16.0.0 regex splitting for `\w+|\s+|[^\w\s]`. It encodes each piece as UTF-8 and applies the lowest-ranked available pair left to right within that piece. Encoding emits no reserved IDs. Decoding skips BOS and PAD, expands UNK to U+FFFD, and validates UTF-8 after concatenating the bytes. Decoding rejects unknown IDs, invalid UTF-8, and output above 32 MiB. Python runtimes with a different Unicode database may classify newly assigned characters differently. The processing pipeline applies its configured cleaning and chunking around this codec.
+
+M108 processing jobs and chunk shards record `m108-byte-bpe-v1:sha256:<hex>` as the tokenizer identity. New shards also expose `bde.tokenizer_format` for each supported tokenizer. HF and built-in Unicode processing IDs retain their existing identities for checkpoint compatibility. The reference repository is only needed to regenerate parity vectors. [Parity and benchmark commands](benchmarks/m108-tokenizer.md)
 
 A processing policy TOML file accepts these defaults:
 
@@ -228,6 +234,17 @@ The Transformers evaluator runs a forward pass per criterion and batch and reque
 
 Scores are model- and prompt-dependent judgments. The restricted distribution can assign a score even when the model would prefer an unlisted token. JSON framing helps distinguish source text from instructions, and text can still influence model judgments. Calibration and accuracy on natural corpora remain separate validation tasks.
 
+To opt into native chat for numerical evaluation, add these fields to the same teacher TOML used by `score`:
+
+```toml
+prompt_format = "native_chat"
+enable_thinking = false
+```
+
+The criterion prompt, label scale, and restricted expected-score calculation stay the same; the worker wraps that prompt as one user message and checks label-token boundaries after template rendering. Unsupported templates, thinking controls, or label boundaries fail explicitly. Native-chat evaluation provenance records the format, thinking setting, and template SHA-256, and these settings distinguish evaluation identities. Existing raw evaluation identities and score records remain compatible.
+
+In a controlled nine-fixture Qwen3.5-4B BF16 ROCm diagnostic, native chat increased the mean unrestricted probability mass on the allowed labels from 0.397% for the plain prompt to 98.006%. This indicates better alignment with the requested label format in that fixture experiment; it is not calibrated confidence or evidence of general evaluation accuracy. Scores also varied with batch shape: batch size 4 differed from unpadded per-fixture results by up to 0.0593 on those fixtures. Keep batch shape consistent when comparing scores. Results depend on tokenizer template support, model, and runtime.
+
 ## Synthetic generation
 
 ```sh
@@ -248,7 +265,7 @@ enable_thinking = false
 
 Native chat sends the structured task as a single user message and lets the checkpoint tokenizer add its assistant-generation prompt. The worker checks input, context, and padded batch limits on the formatted token IDs. Omit `enable_thinking` to use the template's default, or set it to `true` or `false` if the template renders the capability probe differently for those values. A missing template or unsupported thinking control fails explicitly. Templates that require other message roles or additional arguments may be incompatible.
 
-The default `prompt_format = "raw"` preserves the existing completion format and job IDs. Native chat records its format, optional thinking setting, and template SHA-256 in the generator provenance, so switching them creates a different job. Use an immutable checkpoint revision. Keep these formatting settings out of the model options for `score`, which uses raw prompts for single-token scoring.
+The default `prompt_format = "raw"` preserves existing generation and scoring behavior and evaluation/job IDs. Native chat records its format, optional thinking setting, and template SHA-256 in generation or evaluation provenance, so switching formats or template revisions creates a different job. For `score`, the unchanged criterion prompt is wrapped as one user message before the forward-only label scoring; no token generation is added. Use an immutable checkpoint revision.
 
 Responses must contain exactly one JSON object with the configured field names and types. Markdown fences, trailing prose, duplicate keys including nested keys, and schema mismatches fail validation. Native formatting improves the prompt boundary, and schema compliance still depends on the model and token budget. With `BDE_GENERATION_DIAGNOSTICS=1`, the CLI emits JSON-escaped previews of at most four malformed responses, up to 512 UTF-8 bytes each, on stderr. Previews can contain sensitive text. The default emits no previews, and the store records only the error code and available token counts.
 
@@ -420,7 +437,7 @@ For measurements of ingestion, cleaning, scoring, generation, and corpus composi
 
 ## Roadmap
 
-Version 0.1.1 provides the CLI and reusable Rust interfaces. A graphical interface and additional inference backends are future work. The [BMTE handoff](docs/bmte-integration.md) describes the adapter still needed for direct integration.
+Version 0.1.2 provides the CLI and reusable Rust interfaces, including M108 byte-level BPE processing and opt-in native-chat numerical evaluation. A graphical interface and additional inference backends are future work. The [BMTE handoff](docs/bmte-integration.md) describes the adapter still needed for direct integration.
 
 ### Release follow-ups
 

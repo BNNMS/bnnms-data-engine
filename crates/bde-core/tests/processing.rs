@@ -176,6 +176,13 @@ fn local_tokenizer_chunk_limits_and_paragraphs() {
 #[test]
 fn resumes_after_rollback_with_stable_parallel_results() {
     let temp = support::private_tempdir().unwrap();
+    let artifact = temp.path().join("m108.json");
+    fs::write(
+        &artifact,
+        br#"{"kind":"bpe","alphabet":"","merges":[[118,114],[259,120]]}"#,
+    )
+    .unwrap();
+    let tokenizer = Some(artifact.as_path());
     let path = temp.path().join("documents");
     let mut file = BufWriter::new(File::create(&path).unwrap());
     for index in 0..4100 {
@@ -196,7 +203,7 @@ fn resumes_after_rollback_with_stable_parallel_results() {
     };
     let mut processor = Processor::open(&root).unwrap();
     let paused = processor
-        .run(&source, &id, &policy, None, 1, |job| {
+        .run(&source, &id, &policy, tokenizer, 1, |job| {
             if job.next_shard == 1 {
                 ControlFlow::Break(())
             } else {
@@ -205,6 +212,17 @@ fn resumes_after_rollback_with_stable_parallel_results() {
         })
         .unwrap();
     assert_eq!(paused.chunks, 4096);
+    assert!(paused.tokenizer.starts_with("m108-byte-bpe-v1:sha256:"));
+    let shard = processor.shard(&paused.id, 0).unwrap().unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(shard).unwrap()).unwrap();
+    assert_eq!(
+        reader.schema().metadata()["bde.tokenizer_format"],
+        "m108-byte-bpe-v1"
+    );
+    assert_eq!(
+        reader.schema().metadata()["bde.tokenizer"],
+        paused.tokenizer
+    );
     let first = fs::read(processor.shard(&paused.id, 0).unwrap().unwrap()).unwrap();
     let raw = rusqlite::Connection::open(root.join("processing/catalog.sqlite3")).unwrap();
     raw.execute_batch(
@@ -214,14 +232,9 @@ fn resumes_after_rollback_with_stable_parallel_results() {
     .unwrap();
     assert!(
         processor
-            .run(
-                &source,
-                &id,
-                &policy,
-                None,
-                4,
-                |_| ControlFlow::Continue(())
-            )
+            .run(&source, &id, &policy, tokenizer, 4, |_| {
+                ControlFlow::Continue(())
+            })
             .is_err()
     );
     assert!(processor.shard(&paused.id, 1).unwrap().is_none());
@@ -236,14 +249,9 @@ fn resumes_after_rollback_with_stable_parallel_results() {
 
     let mut processor = Processor::open(&root).unwrap();
     let done = processor
-        .run(
-            &source,
-            &id,
-            &policy,
-            None,
-            4,
-            |_| ControlFlow::Continue(()),
-        )
+        .run(&source, &id, &policy, tokenizer, 4, |_| {
+            ControlFlow::Continue(())
+        })
         .unwrap();
     assert_eq!(done.id, paused.id);
     assert_eq!(
@@ -259,7 +267,7 @@ fn resumes_after_rollback_with_stable_parallel_results() {
     let (second, second_id) = ingest(&second_root, &path);
     let mut serial = Processor::open(&second_root).unwrap();
     let serial_job = serial
-        .run(&second, &second_id, &policy, None, 1, |_| {
+        .run(&second, &second_id, &policy, tokenizer, 1, |_| {
             ControlFlow::Continue(())
         })
         .unwrap();
